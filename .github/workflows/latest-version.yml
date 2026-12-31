@@ -1,0 +1,71 @@
+name: latest-version
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: latest-version
+  cancel-in-progress: false
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Update latest-version.json from Play release sync
+        run: |
+          python3 - "$GITHUB_WORKSPACE" <<'PY'
+          import json, os, sys, datetime, urllib.request
+          url = "https://mushaf-noor-play-release-sync.eina-stories.workers.dev/status"
+          with urllib.request.urlopen(url, timeout=30) as r:
+              d = json.load(r)
+          codes = set()
+          def walk(o):
+              if isinstance(o, dict):
+                  for k, v in o.items():
+                      if k in ("versions", "synced") and isinstance(v, list):
+                          for x in v:
+                              try:
+                                  codes.add(int(x))
+                              except Exception:
+                                  pass
+                      else:
+                          walk(v)
+              elif isinstance(o, list):
+                  for i in o:
+                      walk(i)
+          walk(d)
+          if not codes:
+              print("no versions in status; leaving file unchanged")
+              sys.exit(0)
+          new = max(codes)
+          p = os.path.join(sys.argv[1], "latest-version.json")
+          try:
+              cur = json.load(open(p))
+          except Exception:
+              cur = {}
+          old = int(cur.get("versionCode") or 0)
+          if new <= old:
+              print("unchanged: status max %d <= published %d" % (new, old))
+              sys.exit(0)
+          out = {
+              "versionCode": new,
+              "versionName": "1.6.%d" % new,
+              "source": "play-release-sync",
+              "updatedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+          }
+          with open(p, "w") as f:
+              json.dump(out, f, indent=2)
+              f.write("\n")
+          print("updated %d -> %d" % (old, new))
+          PY
+          if git diff --quiet latest-version.json; then
+            echo "no change"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add latest-version.json
+          git commit -m "Update latest-version.json from Play release sync"
+          git push
